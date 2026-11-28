@@ -1,5 +1,83 @@
 # Release notes
 
+## v0.2.7 - 2026-11-28
+
+**Colour-shift paint has a reflection to draw, and the release pipeline now fails
+when a build is not the build it claims to be.**
+
+### Colour-shift and pearlescent paint
+
+Both paints are cube-map reflections, and the OpenGL renderer had no cube-map
+support at all: a cube-map texture stage was stubbed to black in the shader
+generator, and `GL_TEXTURE_CUBE_MAP` was not defined anywhere in the project. A
+player reported the game crashing when they applied colour-shift paint; the stage
+that feeds that reflection was the one path never written.
+
+The cube is now assembled the way the Vulkan renderer already did it: the six
+faces are contiguous in guest memory, each with its own mip chain padded to 128
+bytes, and a face that the title drew into is copied in on the GPU. The stage is
+declared `samplerCube` and sampled with its direction instead of returning zero.
+
+**Not verified on a car.** A stock cruise never sets the cube-map bit, so the new
+path was never exercised by a normal run. It compiles, links and draws without
+regressions, but whether the paint now reflects, and whether the crash is gone,
+needs one run with the paint applied.
+
+### Fixes found while auditing this release
+
+- **A cube stage no longer inherits the previous texture's scaling.** The stage
+  binder hands its texture-coordinate scale to the caller by pointer; the new
+  cube branch returned before setting it, so a cube stage used the last stage's
+  `1/width`.
+- **An iOS save migration can no longer half-finish.** The copy from the old save
+  folder into `Documents` treated any non-empty folder as done and skipped
+  failures silently, so one unreadable file could leave a partial career that
+  would never be retried. It now counts files, and a count that does not match
+  removes the partial copy and stays on the old folder so the move runs again
+  next launch.
+
+### The pipeline stops bad builds
+
+Three checks were added after 0.2.6 shipped a black screen with every check green:
+
+- **Every required OpenGL entry point must exist in OpenGL ES or be shimmed for
+  it.** 0.2.6 added `glDrawBuffer`, a desktop-only function, to the required
+  table; the loader counted it missing and the renderer quit before drawing. The
+  check was verified by removing that shim again and watching it fail by name.
+- **A package's name and the binary inside it must agree on the version.** The
+  obsolete 0.2.6 zip was caught on the check's first run, twice: once for its
+  name and once for the executable inside it.
+- **Every platform's version comes from `config/remix/app.env`.** The Windows
+  launcher had the number typed into its source and shipped 0.2.6.0 beside a
+  game reporting 0.2.6.1; the iOS build script pinned `0.2.5`, so the About page
+  of a 0.2.6 app named the previous version. Both read the one line now, and the
+  check fails if either drifts again.
+
+### Android
+
+- **Landscape, whatever way the phone is held**, and no status or navigation
+  bars. The manifest's `sensorLandscape` was being overridden by SDL, which asks
+  Android for "follow the device" when no orientation hint is set; a phone held
+  upright got a 1080x2340 portrait surface. The hint is set before the window is
+  made and both activities hide the system bars. This was not new to 0.2.6: the
+  manifest and SDL settings are identical back to 0.2.5.
+- The Android version is **0.2.8**, not 0.2.7.1: the version code keeps only the
+  first three parts of the version, so 0.2.7.1 would have produced the same code
+  as the build already published.
+
+### iOS
+
+Saves now live in `Documents/save`, which appears in the Files app, instead of a
+folder inside the sandbox that could not be reached or copied out. An existing
+player's saves are copied across once; the old folder is left in place.
+
+### Verified
+
+Windows and Linux were built from this tree and run to a San Diego cruise: the
+frame renders, no renderer errors, and the Linux binary reports the right
+version. On Android the APK was installed over existing data with the device held
+in portrait and the display came up landscape at 2340x1080.
+
 ## v0.2.6.1 - 2026-11-26
 
 **The Android and iOS builds in 0.2.6 showed a black screen. This replaces them.**
