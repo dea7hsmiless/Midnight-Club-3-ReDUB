@@ -3037,9 +3037,16 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2])
     /* Colour-shift / pearlescent paint: a cube-map stage. Its six faces are
      * contiguous, usually surfaces the title just rendered (cube_for).
      * SET_TEXTURE_FORMAT bit 2 is CUBEMAP_ENABLE (nv2a_regs.h), the same bit
-     * nv2a_vk tests. */
+     * nv2a_vk tests.
+     *
+     * scale[] must be set even here: the caller passes tscale[i] by pointer and
+     * reads it after this call, so returning early would leave the previous
+     * stage's scale in place and the sampler would apply another texture's
+     * 1/width. A cube is sampled by direction, not by normalised screen
+     * coordinates, so 1.0 is the correct scale for it. */
     if (format & 4u) {
         GLuint cube = cube_for(regs, i, va, color, w, h, (format >> 16) & 0xF);
+        scale[0] = scale[1] = 1.0f;     /* a cube is sampled by direction */
         bind_tex(cube);
         return;
     }

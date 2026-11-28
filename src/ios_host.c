@@ -34,6 +34,7 @@ void ios_host_unused(void) { }
 #include <pthread.h>
 #include <dirent.h>              /* carrying the old save folder across */
 #include <errno.h>
+#include <unistd.h>              /* rmdir, remove */
 #include <mach-o/dyld.h>          /* _NSGetExecutablePath: the bundle beside it */
 #include <sys/stat.h>
 #include <TargetConditionals.h>
@@ -558,38 +559,99 @@ static void seed_env_file(const char *home)
     fprintf(stderr, "[IOS] settings: created %s from the bundle\n", dst);
 }
 
-/* Copy a save folder, creating sub-folders. A failure is logged and skipped:
- * carrying player state must never stop the game from booting. */
-static void ios_copy_tree(const char *from, const char *to)
+/* Copy a save folder. Returns the number of regular files copied, or -1 when
+ * something could not be read or written. The caller compares that against the
+ * source count: a partial copy must not be mistaken for a finished migration,
+ * or the player's career is silently dropped. */
+static int ios_copy_tree(const char *from, const char *to)
 {
     DIR *d;
     struct dirent *e;
     char src[2048], dst[2048];
     struct stat st;
+    int copied = 0;
 
-    if (!(d = opendir(from))) return;
+    if (!(d = opendir(from))) return -1;
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         snprintf(src, sizeof src, "%s/%s", from, e->d_name);
         snprintf(dst, sizeof dst, "%s/%s", to, e->d_name);
-        if (lstat(src, &st) != 0) continue;
+        if (lstat(src, &st) != 0) { copied = -1; continue; }
         if (S_ISDIR(st.st_mode)) {
-            if (mkdir(dst, 0755) != 0 && errno != EEXIST) continue;
-            ios_copy_tree(src, dst);
+            int n;
+            if (mkdir(dst, 0755) != 0 && errno != EEXIST) { copied = -1; continue; }
+            n = ios_copy_tree(src, dst);
+            if (n < 0) copied = -1;
+            else if (copied >= 0) copied += n;
         } else if (S_ISREG(st.st_mode)) {
             FILE *in = fopen(src, "rb");
             FILE *out;
             char buf[64 * 1024];
             size_t got;
-            if (!in) continue;
-            if (!(out = fopen(dst, "wb"))) { fclose(in); continue; }
-            while ((got = fread(buf, 1, sizeof buf, in)) > 0)
-                fwrite(buf, 1, got, out);
+            int bad = 0;
+            if (!in) { copied = -1; continue; }
+            if (!(out = fopen(dst, "wb"))) { fclose(in); copied = -1; continue; }
+            while ((got = fread(buf, 1, sizeof buf, in)) > 0) {
+                if (fwrite(buf, 1, got, out) != got) { bad = 1; break; }
+            }
+            if (ferror(in)) bad = 1;
             fclose(in);
-            fclose(out);
+            if (fclose(out) != 0) bad = 1;
+            if (bad) copied = -1;
+            else if (copied >= 0) copied++;
         }
     }
     closedir(d);
+    return copied;
+}
+
+/* Remove a tree, so a half-finished migration can be retried. */
+static void ios_delete_tree(const char *dir)
+{
+    DIR *d;
+    struct dirent *e;
+    char path[2048];
+    struct stat st;
+
+    if (!(d = opendir(dir))) return;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        if (lstat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            ios_delete_tree(path);
+            rmdir(path);
+        } else {
+            remove(path);
+        }
+    }
+    closedir(d);
+}
+
+/* How many regular files a tree holds; -1 when it cannot be read. */
+static int ios_count_files(const char *dir)
+{
+    DIR *d;
+    struct dirent *e;
+    char path[2048];
+    struct stat st;
+    int n = 0;
+
+    if (!(d = opendir(dir))) return -1;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        if (lstat(path, &st) != 0) { n = -1; continue; }
+        if (S_ISDIR(st.st_mode)) {
+            int k = ios_count_files(path);
+            if (k < 0) n = -1;
+            else if (n >= 0) n += k;
+        } else if (S_ISREG(st.st_mode)) {
+            if (n >= 0) n++;
+        }
+    }
+    closedir(d);
+    return n;
 }
 
 /* Where the career lives, so it can be copied out before a reinstall.
@@ -635,8 +697,26 @@ static void ios_set_save_dir(const char *home)
         if (xdg && xdg[0]) snprintf(legacy, sizeof legacy, "%s/xboxrecomp", xdg);
         else               snprintf(legacy, sizeof legacy, "%s/.local/share/xboxrecomp", home);
         if (stat(legacy, &st) == 0 && S_ISDIR(st.st_mode)) {
-            fprintf(stderr, "[IOS] saves: carrying %s -> %s\n", legacy, dir);
-            ios_copy_tree(legacy, dir);
+            int want = ios_count_files(legacy);
+            int got;
+            fprintf(stderr, "[IOS] saves: carrying %s -> %s (%d file(s))\n",
+                    legacy, dir, want);
+            got = ios_copy_tree(legacy, dir);
+            /* A partial copy must not pass as a finished migration: the next
+             * launch sees a non-empty Documents/save and never retries, so the
+             * player would lose whatever did not arrive. Start the copy again
+             * from an empty folder when the counts disagree. */
+            if (want < 0 || got != want) {
+                fprintf(stderr, "[IOS] saves: copy incomplete (%d of %d), retrying next launch\n",
+                        got, want);
+                ios_delete_tree(dir);
+                (void)mkdir(dir, 0755);
+                /* Leave MC3_SAVE_DIR pointing at the old folder this run, so
+                 * this session still finds the career it was going to use. */
+                setenv("MC3_SAVE_DIR", legacy, 1);
+                return;
+            }
+            fprintf(stderr, "[IOS] saves: carried %d file(s)\n", got);
         }
     }
     setenv("MC3_SAVE_DIR", dir, 1);
