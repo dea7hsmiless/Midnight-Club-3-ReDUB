@@ -300,12 +300,11 @@ static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
         break;
     case 3:                                          /* CUBE_MAP */
         /* Car reflections. The direction is (s, t, r), not divided by q
-         * (xemu does the same). Vulkan only: nv2a_vk binds cube views,
-         * nv2a_gl does not, so GL still reads black. */
-        if (nv2a_shader_vk)
-            emit(o, "    vec4 T%d = texture(t%d, vT%d.xyz);\n", t, t, t);
-        else
-            emit(o, "    vec4 T%d = vec4(0.0);\n", t);
+         * (xemu does the same). Both renderers bind a cube now: nv2a_vk a cube
+         * view, nv2a_gl a GL_TEXTURE_CUBE_MAP assembled by cube_for(), and the
+         * stage is declared samplerCube above. Colour-shift and pearlescent
+         * paint read their reflection from it. */
+        emit(o, "    vec4 T%d = texture(t%d, vT%d.xyz);\n", t, t, t);
         break;
     default: {                                       /* 2D (+ the rest, for now) */
         emit(o, "    vec2 tc%d = (abs(vT%d.w) > 1e-8 && %d == 1) ? vT%d.xy / vT%d.w : vT%d.xy;\n",
@@ -348,13 +347,20 @@ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
             "};\n"
             "layout(location = 0) out vec4 fragColor;\n"
             "void main() {\n");
-    } else
+    } else {
     emit(&o,
         "#version 330 core\n"
         "in vec4 vD0; in vec4 vD1; in vec4 vT0; in vec4 vT1;\n"
-        "in vec4 vT2; in vec4 vT3; in float vFog;\n"
-        "uniform sampler2D t0; uniform sampler2D t1;\n"
-        "uniform sampler2D t2; uniform sampler2D t3;\n"
+        "in vec4 vT2; in vec4 vT3; in float vFog;\n");
+    /* A CUBE_MAP stage is declared samplerCube and sampled with its direction:
+     * colour-shift and pearlescent paint are car reflections, and the faces
+     * exist now (nv2a_gl.c, cube_for). Declared 2D, the stage would read the
+     * cube's +X face; declared cube, it reflects. */
+    for (i = 0; i < 4; i++)
+        emit(&o, "uniform %s t%d;\n",
+             ((k->shader_program >> (5 * i)) & 0x1F) == 3 ? "samplerCube" : "sampler2D",
+             (int)i);
+    emit(&o,
         "uniform vec2 u_tscale[4];\n"
         "uniform vec4 u_c0[8]; uniform vec4 u_c1[8];\n"
         "uniform vec4 u_fc0; uniform vec4 u_fc1;\n"
@@ -367,6 +373,7 @@ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
         "uniform int u_sgn;\n"
         "out vec4 fragColor;\n"
         "void main() {\n");
+    }
     for (i = 0; i < 4; i++)
         tex_fetch(&o, (int)i, (k->shader_program >> (5 * i)) & 0x1F, k);
     emit(&o,

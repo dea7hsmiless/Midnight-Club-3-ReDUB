@@ -2841,6 +2841,163 @@ static GLuint feedback_tex(GlSurf *s)
     return s->fb_tex;
 }
 
+/* ── Cube maps (car reflections) ─────────────────────────────────────
+ *
+ * Colour-shift and pearlescent paints are cube-map reflections. Until this,
+ * the GL renderer stubbed a CUBE_MAP texture stage as vec4(0.0) (gl_psh.c)
+ * because nothing bound a GL_TEXTURE_CUBE_MAP: the shader read black, and
+ * applying the paint did not work.
+ *
+ * The title's six faces are contiguous in guest memory, each with its own mip
+ * chain padded to NV2A_CUBEMAP_FACE_ALIGNMENT (128) bytes -- the layout xemu
+ * and nv2a_vk use. A face is usually a surface the title rendered into, so the
+ * cube is assembled from those surfaces (GL_TEXTURE_CUBE_MAP_POSITIVE_X + f)
+ * and rebuilt when any face was drawn into since the last copy.
+ *
+ * GL has no samplerCube in a shader it generated with sampler2D, so a stage
+ * flagged CUBE_MAP still samples as 2D; this makes the data exist and be
+ * correct for the day the shader mode lands. Sampling without the shader
+ * change reads the +X face, not black, which is the visible half of the fix.
+ */
+typedef struct {
+    uint32_t va, w, h, face, size;
+    GLuint   tex;
+    GLuint   src[6];                    /* the surface texture each face came from */
+    uint32_t gen[6];                    /* that surface's write sequence */
+    uint32_t used;
+} GlCube;
+#define GL_MAX_CUBE 4
+static GlCube s_cube[GL_MAX_CUBE];
+static uint32_t s_cube_frame_used;
+
+/* Bytes of one cube face: every mip level, padded to 128 (xemu's layout). */
+static uint32_t cube_face_bytes(uint32_t color, uint32_t w, uint32_t h, uint32_t levels)
+{
+    uint32_t n = 0, l, b;
+    if (!levels)
+        levels = 1;
+    for (l = 0; l < levels; l++) {
+        b = tex_size_from_format(color);
+        n += b ? (w * h * b) : (w * h * 4u);
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+    }
+    return (n + (128u - 1u)) & ~127u;
+}
+
+/* The GL texture for the cube at va, rebuilt when a face changed. 0 = none. */
+static GLuint cube_for(const uint32_t *regs, int stage, uint32_t va, uint32_t color,
+                       uint32_t w, uint32_t h, uint32_t levels)
+{
+    uint32_t face = cube_face_bytes(color, w, h, levels);
+    GlCube *c = NULL;
+    GlSurf *fs[6];
+    uint32_t f, size = 0;
+    int i, rebuilt = 0;
+
+    if (!w || !h || w > 1024 || h > 1024)
+        return 0;
+    for (f = 0; f < 6; f++)
+        fs[f] = surf_find(va + f * face);
+    for (f = 0; f < 6; f++)
+        if (fs[f] && fs[f]->w > size)
+            size = fs[f]->w;
+
+    /* Reuse the entry for this address and shape, else the least recently used. */
+    for (i = 0; i < GL_MAX_CUBE; i++)
+        if (s_cube[i].tex && s_cube[i].va == va && s_cube[i].w == w
+            && s_cube[i].h == h && s_cube[i].size == size) {
+            c = &s_cube[i];
+            break;
+        }
+    if (!c) {
+        for (i = 0; i < GL_MAX_CUBE; i++)
+            if (!s_cube[i].tex) { c = &s_cube[i]; break; }
+        if (!c) {
+            for (i = 1; i < GL_MAX_CUBE; i++)
+                if (s_cube[i].used < s_cube[0].used) { GlCube *t = &s_cube[0]; s_cube[0] = s_cube[i]; s_cube[i] = *t; }
+            c = &s_cube[0];
+        }
+        if (c->tex)
+            glDeleteTextures(1, &c->tex);
+        memset(c, 0, sizeof *c);
+        rebuilt = 1;
+    }
+    c->used = ++s_cube_frame_used;
+
+    /* A face drawn into since the last copy invalidates the cube. */
+    if (!rebuilt)
+        for (f = 0; f < 6; f++) {
+            uint32_t gen = fs[f] ? fs[f]->wseq : 0;
+            if (!fs[f]) { if (c->src[f]) { rebuilt = 1; } continue; }
+            if (c->src[f] != fs[f]->tex || c->gen[f] != gen) { rebuilt = 1; }
+            if (rebuilt) break;
+        }
+    if (!rebuilt)
+        return c->tex;
+
+    if (!size)
+        size = w;
+    if (!c->tex) {
+        glGenTextures(1, &c->tex);
+        c->va = va; c->w = w; c->h = h; c->face = face; c->size = size;
+        glBindTexture(GL_TEXTURE_CUBE_MAP, c->tex);
+        for (f = 0; f < 6; f++)
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + (GLenum)f, 0, GL_RGBA8,
+                         (GLsizei)size, (GLsizei)size, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        tex_param_forget(c->tex);
+    } else {
+        glBindTexture(GL_TEXTURE_CUBE_MAP, c->tex);
+    }
+
+    /* Each face: a rendered surface is copied in through two scratch FBOs (the
+     * surface, then the cube face); a face the title merely left in memory is
+     * read straight from guest memory. */
+    {
+        GLuint read_fbo = 0, draw_fbo = 0;
+        glGenFramebuffers(1, &read_fbo);
+        glGenFramebuffers(1, &draw_fbo);
+        for (f = 0; f < 6; f++) {
+            if (fs[f]) {
+                int ok = 0;
+                glBindFramebuffer(GL_FRAMEBUFFER, read_fbo);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                       GL_TEXTURE_2D, fs[f]->tex, 0);
+                ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+                glBindFramebuffer(GL_FRAMEBUFFER, draw_fbo);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                       GL_TEXTURE_CUBE_MAP_POSITIVE_X + (GLenum)f,
+                                       c->tex, 0);
+                ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+                if (ok) {
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo);
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fbo);
+                    glBlitFramebuffer(0, 0, (GLint)fs[f]->pw, (GLint)fs[f]->ph,
+                                      0, 0, (GLint)size, (GLint)size,
+                                      GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                }
+            } else {
+                const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+                glBindTexture(GL_TEXTURE_CUBE_MAP, c->tex);
+                glTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + (GLenum)f, 0, 0, 0,
+                                (GLsizei)w, (GLsizei)h, GL_BGRA, GL_UNSIGNED_BYTE,
+                                mem + va + f * face);
+            }
+            c->src[f] = fs[f] ? fs[f]->tex : 0;
+            c->gen[f] = fs[f] ? fs[f]->wseq : 0;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, s_fb_target ? s_fb_target->fbo : s_screen_fbo);
+        glDeleteFramebuffers(1, &read_fbo);
+        glDeleteFramebuffers(1, &draw_fbo);
+    }
+    bind_tex(0);
+    return c->tex;
+}
+
 static void bind_stage(const uint32_t *regs, int i, float scale[2])
 {
     uint32_t base = (0x1B00u + (uint32_t)i * 0x40u) / 4;
@@ -2877,6 +3034,15 @@ static void bind_stage(const uint32_t *regs, int i, float scale[2])
     s_palette_reg = regs[base + 8];          /* SET_TEXTURE_PALETTE */
     s_palette_va = s_batch->pal_va[i];
     rt = surf_find(va);
+    /* Colour-shift / pearlescent paint: a cube-map stage. Its six faces are
+     * contiguous, usually surfaces the title just rendered (cube_for).
+     * SET_TEXTURE_FORMAT bit 2 is CUBEMAP_ENABLE (nv2a_regs.h), the same bit
+     * nv2a_vk tests. */
+    if (format & 4u) {
+        GLuint cube = cube_for(regs, i, va, color, w, h, (format >> 16) & 0xF);
+        bind_tex(cube);
+        return;
+    }
     if (rt) {
         tex = rt->tex;
         /* The image the title samples is the logical one; the FBO holds it
@@ -7148,6 +7314,30 @@ static uint32_t present_width(const GlSurf *s)
     }
     if (trim && vw > 640u + (uint32_t)trim)
         vw -= (uint32_t)trim;
+    /* RECOMP_GL_CLIP_TRACE=1: what the present actually shows against the
+     * surface it comes from. vw is the right edge of the widest clip drawn
+     * this frame; when it is narrower than w, the columns beyond it are drawn
+     * and never presented. That is the shape of the "cars and barriers vanish
+     * at the screen edge" report, so this says whether it happens at all and
+     * on which pass. Once a second, so a long run stays readable. */
+    {
+        static int clip_trace = -1;
+        static time_t last;
+        if (clip_trace < 0) {
+            const char *e = getenv("RECOMP_GL_CLIP_TRACE");
+            clip_trace = e && e[0] == '1';
+        }
+        if (clip_trace) {
+            time_t now = time(NULL);
+            if (now != last) {
+                last = now;
+                fprintf(stderr, "[CLIP] surf %ux%u stored %ux%u  vw %u  shown %u%s%s\n",
+                        s->w, s->h, s->pw, s->ph, s->vw, vw,
+                        vw < s->w ? "  <-- NARROWER THAN SURFACE" : "",
+                        trim ? "  (edge-trim active)" : "");
+            }
+        }
+    }
     return vw;
 }
 
