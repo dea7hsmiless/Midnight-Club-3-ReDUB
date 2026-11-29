@@ -157,6 +157,7 @@ public sealed class Launcher : Form {
             ButtonAt(card,"Open logs",24,y,150,()=>Open("work-remix/logs"));
             ButtonAt(card,"Check setup",184,y,170,()=>VerifySetup());
             y+=54;
+            ButtonAt(card,"Make diagnostics zip",24,y,200,()=>ReportProblem());
 
             var startupHead=LabelAt("Startup",14,true);startupHead.SetBounds(24,y,Math.Max(300,card.Width-48),30);card.Controls.Add(startupHead);y+=34;
             Choice(card,ref y,"Skip intro movies (restart)","MC3_SKIP_MOVIES",new[]{"Off","On"},new[]{"0","1"},"0");
@@ -1188,27 +1189,103 @@ public sealed class Launcher : Form {
     }
     static string MakeCrashZip(string root){
         string logs=Path.Combine(root,@"work-remix\logs");if(!Directory.Exists(logs))return null;
-        string zip=Path.Combine(root,"ReDUB-crash-report.zip");
+        return MakeDiagnosticsZip(root,Path.Combine(root,"ReDUB-crash-report.zip"));
+    }
+    /* One bundle on every platform: version and system facts, the run logs,
+     * the game's own crash report and build.txt, and the settings in force.
+     * Windows used to write logs alone, which left a report guessing at the
+     * machine and the settings. */
+    static string MakeDiagnosticsZip(string root,string zip){
+        string logs=Path.Combine(root,@"work-remix\logs");if(!Directory.Exists(logs))return null;
         try{if(File.Exists(zip))File.Delete(zip);}catch{}
         try{
             using(var z=new ZipArchive(new FileStream(zip,FileMode.Create),ZipArchiveMode.Create)){
+                var text=new StringBuilder();
+                text.Append("ReDUB diagnostics\n");
+                text.Append("launcher  : "+LauncherVersion()+"\n");
+                text.Append("date      : "+DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")+"\n");
+                text.Append("os        : Windows "+Environment.OSVersion.Version+" ("+(Environment.Is64BitOperatingSystem?"x64":"x86")+")\n");
+                text.Append("framework : "+Environment.Version+"\n");
+                text.Append("runtime   : .NET "+Environment.Version+"\n");
+                text.Append("root      : "+root+"\n");
+                text.Append("edition   : "+(IsSourceRoot(root)?"git checkout":"release package")+"\n");
+                text.Append("setup     : ");
+                string[] problems=InstallationProblems(root);
+                text.Append(problems.Length==0?"ok\n":(string.Join("; ",problems)+"\n"));
+                text.Append("last run  : "+(LastCrash(root)??"none recorded")+"\n");
+                text.Append("\n--- settings ---\n");
+                text.Append(SettingsDump(root));
+                text.Append("\n--- notes ---\n");
+                text.Append("Renderer and GPU details are in the log's [GL] line; the game\n");
+                text.Append("writes them itself. Audio failures appear as [AUDIO] lines.\n");
+                AddTextToZip(z,"diagnostics.txt",text.ToString());
                 /* "*.log*" alone dropped the two things a report needs most: the
                  * game's own crash-<time>.txt (the exception, registers, guest
                  * call chain) and build.txt (version, edition, settings). */
                 foreach(string f in Directory.GetFiles(logs,"*.log*"))
-                    AddToZip(z,f);
+                    AddToZip(z,f,1024*1024);
                 foreach(string f in Directory.GetFiles(logs,"crash-*.txt"))
-                    AddToZip(z,f);
+                    AddToZip(z,f,1024*1024);
                 string build=Path.Combine(logs,"build.txt");
-                if(File.Exists(build))AddToZip(z,build);
+                if(File.Exists(build))AddToZip(z,build,1024*1024);
             }
         }catch{return null;}
         return zip;
     }
-    static void AddToZip(ZipArchive z,string file){
+    /* A report should carry the settings that were in force, in one readable
+     * file, rather than a copy of a file the reader has to interpret. */
+    static string SettingsDump(string root){
+        var o=new StringBuilder();
+        string file=Path.Combine(RendererDist(root),"mcdub3remix_env.txt");
+        try{
+            if(!File.Exists(file))return "(no settings file yet)\n";
+            foreach(string line in File.ReadAllLines(file)){
+                string t=line.Trim();
+                if(t.Length==0||t.StartsWith("#")||t.StartsWith(";"))continue;
+                o.Append(t+"\n");
+            }
+            if(o.Length==0)o.Append("(settings file is empty)\n");
+        }catch(Exception ex){o.Append("(could not read settings: "+ex.Message+")\n");}
+        return o.ToString();
+    }
+    /* The two facts that decide most renderer and sound problems. WMI can be
+     * slow or absent, so each query is guarded and time-boxed by the caller's
+     * patience rather than allowed to fail the bundle. */
+    static string DeviceDump(){
+        var o=new StringBuilder();
+        try{
+            foreach(string cls in new[]{"Win32_VideoController","Win32_SoundDevice"}){
+                try{
+                    using(var searcher=new System.Management.ManagementObjectSearcher(
+                        "SELECT Name, DriverVersion FROM "+cls)){
+                        o.Append(cls+":\n");
+                        foreach(var m in searcher.Get()){
+                            string name=Convert.ToString(m["Name"]);
+                            string ver=Convert.ToString(m["DriverVersion"]);
+                            if(!string.IsNullOrEmpty(name))o.Append("  "+name+(string.IsNullOrEmpty(ver)?"":" ("+ver+")")+"\n");
+                        }
+                    }
+                }catch(Exception ex){o.Append(cls+": unavailable ("+ex.Message.Split('\n')[0]+")\n");}
+            }
+        }catch(Exception ex){o.Append("devices: unavailable ("+ex.Message.Split('\n')[0]+")\n");}
+        return o.ToString();
+    }
+    static void AddTextToZip(ZipArchive z,string name,string text){
+        try{
+            var e=z.CreateEntry(name,CompressionLevel.Optimal);
+            using(var s=e.Open())using(var w=new StreamWriter(s,new UTF8Encoding(false)))w.Write(text);
+        }catch{}
+    }
+    static void AddToZip(ZipArchive z,string file){AddToZip(z,file,0);}
+    /* cap>0 keeps only the last cap bytes: logs on a long session reach
+     * hundreds of megabytes, and a report needs the end, not the start. */
+    static void AddToZip(ZipArchive z,string file,int cap){
         try{
             var e=z.CreateEntry(Path.GetFileName(file),CompressionLevel.Optimal);
-            using(var s=e.Open())using(var i=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite))i.CopyTo(s);
+            using(var s=e.Open())using(var i=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite)){
+                if(cap>0&&i.Length>(long)cap)i.Seek(-(long)cap,SeekOrigin.End);
+                i.CopyTo(s);
+            }
         }catch{}
     }
     static string NewIssueUrl(string title,string body){
@@ -1228,7 +1305,12 @@ public sealed class Launcher : Form {
         }else MessageBox.Show(this,"The report form is open in your browser.\n\nThe crash report could not be written; attach work-remix\\logs\\latest.log instead.","ReDUB");
     }
     void ReportProblem(){
+        string zip=MakeDiagnosticsZip(root,Path.Combine(root,"ReDUB-diagnostics.zip"));
         OpenUrl(NewIssueUrl("ReDUB: ",ReportBody(root,"no crash recorded")));
+        if(zip!=null){
+            try{Clipboard.SetText(zip);}catch{}
+            MessageBox.Show(this,"The report form is open in your browser.\n\nA ReDUB-diagnostics.zip was written to:\n"+zip+"\n\nThat path is on the clipboard. Attach the file to the issue.","ReDUB");
+        }else MessageBox.Show(this,"The report form is open in your browser.\n\nThe diagnostics zip could not be written; attach work-remix\\logs\\latest.log instead.","ReDUB");
     }
     static void CliLog(string root,string message){try{string dir=Path.Combine(root,@"work-remix\logs");Directory.CreateDirectory(dir);File.AppendAllText(Path.Combine(dir,"launcher-cli.log"),DateTime.Now.ToString("s")+" "+message+Environment.NewLine,new UTF8Encoding(false));}catch{}}
     static int RunCommand(string root,string command,string[] args){
@@ -1256,6 +1338,13 @@ public sealed class Launcher : Form {
                 CliLog(root,"Imported game files ("+edition+").");return 0;
             }
             if(command=="--play"){StartDirect(root);CliLog(root,"Started the game.");return 0;}
+            /* The same bundle the other platforms write, for a bug report. */
+            if(command=="--diagnostics"){
+                string where=MakeDiagnosticsZip(root,Path.Combine(root,"ReDUB-diagnostics.zip"));
+                if(where==null){CliLog(root,"Could not write the diagnostics zip.");return 1;}
+                CliLog(root,"Wrote "+where);
+                return 0;
+            }
             if(command=="--check"){
                 string[] problems=InstallationProblems(root);
                 if(problems.Length==0){CliLog(root,"Setup OK.");return 0;}
@@ -1331,6 +1420,13 @@ public sealed class Launcher : Form {
          * the command ended in a dialog with no exit code. */
         if(args.Length>0){
             string early=args[0].ToLowerInvariant();
+            /* Diagnostics must answer on an install that will not start, so it
+             * runs before the source bundle is unpacked and before any window. */
+            if(early=="--diagnostics"){
+                string where=MakeDiagnosticsZip(root,Path.Combine(root,"ReDUB-diagnostics.zip"));
+                CliLog(root,where==null?"Could not write the diagnostics zip.":"Wrote "+where);
+                Environment.Exit(where==null?1:0);
+            }
             if(early=="--check"||early=="--check-data"){
                 if(early=="--check-data"){
                     string why=Xdvdfs.CheckArchives(Path.Combine(root,"game-remix"));

@@ -183,6 +183,21 @@ else
   warn "no nv2a_gl sources; skipping the OpenGL ES entry-point check"
 fi
 
+# The AppImage must not bundle the sound stack or the GL stack: they have to
+# match the host's drivers, and a stale copy inside the AppImage silenced
+# audio on Ubuntu 26.04 (see the tool's docstring).
+if [ -f tools/appimage/package.py ]; then
+  if [ -z "${py:-}" ]; then
+    bad "no Python found to audit the AppImage library policy"
+  elif "$py" tools/check_appimage_libs.py; then
+    ok "the AppImage leaves the sound and GL stacks to the host"
+  else
+    bad "the AppImage would bundle a library that must come from the host (see above)"
+  fi
+else
+  warn "no tools/appimage/package.py; skipping the AppImage library check"
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
   note "release-check: PASS"

@@ -334,15 +334,140 @@ public class LauncherActivity extends Activity {
         }
     }
 
+    /* The same bundle every other platform writes: version, device and audio
+     * facts, the run log's tail and the settings. Kept small on purpose --
+     * a phone report travels over mobile data -- by tailing the log rather
+     * than copying it, since a long session's log reaches hundreds of MB. */
     private void shareDiagnostics() {
+        File zip = null;
         try {
-            File log=new File(envFile().getParentFile(),"mcdub3remix_log.txt");
-            String text="ReDUB Android diagnostics\n";
-            if(log.isFile())try(java.io.RandomAccessFile f=new java.io.RandomAccessFile(log,"r")){
-                f.seek(Math.max(0,f.length()-100000));byte[] bytes=new byte[(int)(f.length()-f.getFilePointer())];f.readFully(bytes);text+=new String(bytes,StandardCharsets.UTF_8);
-            }else text+="No game log yet. Launch the game first.";
-            Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");share.putExtra(Intent.EXTRA_TEXT,text);startActivity(Intent.createChooser(share,"Share diagnostics"));
-        }catch(Exception e){new android.app.AlertDialog.Builder(this).setMessage("Could not read diagnostics: "+e.getMessage()).setPositiveButton("OK",null).show();}
+            zip = writeDiagnosticsZip();
+        } catch (Exception e) {
+            new android.app.AlertDialog.Builder(this)
+                .setMessage("Could not build the diagnostics zip: " + e.getMessage())
+                .setPositiveButton("OK", null).show();
+            return;
+        }
+        try {
+            /* MediaStore is the no-provider way to hand a file to another app:
+             * minSdk is 33, so the Downloads collection is always there, and
+             * the Share sheet gets a URI it is allowed to read. */
+            android.content.ContentValues cv = new android.content.ContentValues();
+            cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "ReDUB-diagnostics.zip");
+            cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/zip");
+            cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+            Uri target = getContentResolver().insert(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (target == null) throw new java.io.IOException("could not create the download entry");
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(target);
+                 java.io.InputStream in = new java.io.FileInputStream(zip)) {
+                if (out == null) throw new java.io.IOException("could not open the download");
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("application/zip");
+            share.putExtra(Intent.EXTRA_STREAM, target);
+            share.putExtra(Intent.EXTRA_SUBJECT, "ReDUB Android diagnostics");
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(share, "Share diagnostics"));
+        } catch (Exception e) {
+            /* No share target or no MediaStore: at least say where the file
+             * is, and fall back to the text body that used to ship. */
+            String path = zip != null ? zip.getAbsolutePath() : "unavailable";
+            new android.app.AlertDialog.Builder(this)
+                .setMessage("Could not share the file (" + e.getMessage() + ").\n\n"
+                    + "The zip was written to:\n" + path)
+                .setPositiveButton("OK", null).show();
+        }
+    }
+
+    /* Write ReDUB-diagnostics.zip beside the settings file. Small by
+     * construction: the log is tailed, not copied. */
+    private File writeDiagnosticsZip() throws Exception {
+        File dir = envFile().getParentFile();
+        File zip = new File(dir != null ? dir : getFilesDir(), "ReDUB-diagnostics.zip");
+        StringBuilder text = new StringBuilder();
+        text.append("ReDUB Android diagnostics\n");
+        text.append("version    : ").append(versionLine()).append('\n');
+        text.append("date       : ").append(
+            new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'",
+                java.util.Locale.US).format(new java.util.Date())).append('\n');
+        text.append("device     : ").append(android.os.Build.MANUFACTURER).append(' ')
+            .append(android.os.Build.MODEL).append('\n');
+        text.append("android    : ").append(android.os.Build.VERSION.RELEASE)
+            .append(" (sdk ").append(android.os.Build.VERSION.SDK_INT).append(")\n");
+        text.append("abi        : ").append(java.util.Arrays.toString(
+            android.os.Build.SUPPORTED_ABIS)).append('\n');
+        text.append("folder     : ").append(dir).append('\n');
+        text.append("disc       : ").append(discState()).append('\n');
+        try {
+            android.media.AudioManager am =
+                (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            text.append("audio      : ").append(am != null && am.isMusicActive()
+                ? "music stream active" : "music stream idle").append('\n');
+        } catch (Exception e) {
+            text.append("audio      : unknown (").append(e.getMessage()).append(")\n");
+        }
+
+        text.append("\n--- settings ---\n");
+        File env = envFile();
+        try {
+            if (env.isFile()) {
+                String all = new String(java.nio.file.Files.readAllBytes(env.toPath()),
+                    StandardCharsets.UTF_8);
+                for (String line : all.split("\n")) {
+                    String t = line.trim();
+                    if (t.isEmpty() || t.startsWith("#")) continue;
+                    text.append(t).append('\n');
+                }
+            } else text.append("(no settings file yet)\n");
+        } catch (Exception e) {
+            text.append("(could not read settings: ").append(e.getMessage()).append(")\n");
+        }
+
+        if (zip.isFile()) zip.delete();
+        try (java.util.zip.ZipOutputStream z =
+                 new java.util.zip.ZipOutputStream(new java.io.BufferedOutputStream(
+                     new java.io.FileOutputStream(zip)))) {
+            putEntry(z, "diagnostics.txt", text.toString().getBytes(StandardCharsets.UTF_8));
+            /* The run before last is often the one that crashed, so keep both
+             * and tail each: a long session's log reached hundreds of MB. */
+            File log = new File(dir, "mcdub3remix_log.txt");
+            if (log.isFile()) putTail(z, "latest.log", log, 400 * 1024);
+            File prev = new File(dir, "mcdub3remix_log_prev.txt");
+            if (prev.isFile()) putTail(z, "previous.log", prev, 100 * 1024);
+        }
+        return zip;
+    }
+
+    private String discState() {
+        File iso = new File(getExternalFilesDir(null), "game-iso");
+        if (!iso.isDirectory()) return "not installed";
+        String[] kids = iso.list();
+        return kids == null ? "unreadable" : kids.length + " entries";
+    }
+
+    private static void putEntry(java.util.zip.ZipOutputStream z, String name, byte[] data)
+            throws java.io.IOException {
+        z.putNextEntry(new java.util.zip.ZipEntry(name));
+        z.write(data);
+        z.closeEntry();
+    }
+
+    /* Only the end of a log: a full one reached 600 MB on device, which is
+     * neither shippable nor useful. */
+    private static void putTail(java.util.zip.ZipOutputStream z, String name, File file, int cap)
+            throws java.io.IOException {
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(file, "r")) {
+            long len = f.length();
+            long start = Math.max(0, len - cap);
+            f.seek(start);
+            byte[] bytes = new byte[(int) (len - start)];
+            f.readFully(bytes);
+            putEntry(z, name, bytes);
+        }
     }
 
     private void textPage(String title, String body) {

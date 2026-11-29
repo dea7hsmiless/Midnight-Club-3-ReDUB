@@ -21,7 +21,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 
 DROP = {"linux_settings.c", "linux_media.c"}
-ADD = ["src/ios_host.c", "src/ios_launcher.m", "src/ios_scene.m", "src/ios_xdvdfs.c"]
+ADD = ["src/ios_host.c", "src/ios_launcher.m", "src/ios_scene.m", "src/ios_xdvdfs.c",
+       "src/redub_zip.c"]
 
 
 def main(argv):

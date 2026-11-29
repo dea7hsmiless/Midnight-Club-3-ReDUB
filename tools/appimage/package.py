@@ -17,6 +17,12 @@ copy(W/'linux-build/mcdub3remix',A/'usr/bin/mcdub3remix')
 subprocess.run(['cc',str(P/'redub-message.c'),'-o',str(A/'usr/bin/redub-message')]+run('pkg-config','--cflags','--libs','sdl2').split(),check=True)
 # The AppImage has no .NET or Python: this reads an Xbox XDVDFS image itself.
 subprocess.run(['cc','-O2',str(W/'release-source/xboxrecomp/tools/xiso/xdvdfs_extract.c'),'-o',str(A/'usr/bin/redub-xdvdfs')],check=True)
+# No zip tool and no zlib in the bundle, and default Ubuntu has no `zip`, so
+# --diagnostics would fail on the machines that need it. This is the writer
+# from the game's own sources, as a command.
+subprocess.run(['cc','-O2','-I',str(W/'release-source/src'),
+                str(P/'redub-zip.c'),str(W/'release-source/src/redub_zip.c'),
+                '-o',str(A/'usr/bin/redub-zip')],check=True)
 for f in ['AppRun','redub.png','recomplauncher.json']:copy(P/f,A/f)
 (A/'version').write_text(VERSION+'\n')
 copy(P/'io.github.dea7hsmiless.ReDUB.desktop',A/'usr/share/applications/io.github.dea7hsmiless.ReDUB.desktop')
@@ -38,7 +44,18 @@ shutil.copytree(W/'release-source/xboxrecomp/LICENSES',A/'usr/share/licenses/red
 copy(W/'ffmpeg-6.1.4/COPYING.LGPLv2.1',A/'usr/share/licenses/redub/FFmpeg-LGPL-2.1.txt')
 copy(W/'ffmpeg-build/ffbuild/config.mak',A/'usr/share/doc/redub/ffmpeg-config.mak')
 env=dict(os.environ,LD_LIBRARY_PATH='/work/ffmpeg-install/lib')
-exclude=re.compile(r'^(ld-linux.*|lib(c|m|dl|rt|pthread|resolv|util|anl)\.so\..*|lib(GL|EGL|GLX|GLdispatch|OpenGL|vulkan|gbm|drm).*\.so.*)$')
+# Host-owned: glibc, the GL/EGL family, and the sound stack.
+#
+# libasound/libpulse are not plain libraries -- they load the host's audio
+# driver and config at run time (alsa's /usr/share/alsa and libasound_module_*,
+# pulse's client config and the server). Bundling the build container's copies
+# pins the host to that container's ABI: a 24.04 alsa-lib (1.2.11) and libpulse
+# (16.1) sat in front of whatever the machine actually runs, so a host that
+# moved to a newer PipeWire/SOF stack -- Ubuntu 26.04 on AMD APUs -- opened a
+# device the bundled library could no longer speak to, and the game went silent
+# with no error. GL is excluded for the same reason: libraries that face the
+# driver must be the ones the driver was installed for.
+exclude=re.compile(r'^(ld-linux.*|lib(c|m|dl|rt|pthread|resolv|util|anl)\.so\..*|lib(GL|EGL|GLX|GLdispatch|OpenGL|vulkan|gbm|drm).*\.so.*|lib(asound|jack|sndio|pipewire|pulsecommon|pulse)([^a-z/][^/]*)?\.so(\.[0-9]+)*)$')
 queue=[A/'usr/bin/mcdub3remix',A/'usr/bin/redub-message',A/'usr/bin/redub-xdvdfs']; seen=set(); bundled={}; host={}
 while queue:
  f=queue.pop()

@@ -628,8 +628,64 @@ static NSString *JsonStr(NSString *s){
  [self.timer invalidate];self.timer=nil;self.done=YES;UIApplication.sharedApplication.idleTimerDisabled=YES;
 }
 - (void)files {NSURL *url=[NSURL URLWithString:[@"shareddocuments://" stringByAppendingString:[Documents() stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet]]];[UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success){if(!success)[self alert:@"Open Files → On My iPhone → ReDUB to access your game, saves, and settings."];}];}
+/* Build ReDUB-diagnostics.zip in Documents and return its path, or nil.
+ * The same bundle the other platforms write: version and device facts, the
+ * settings, and the tails of the launch and game logs. Written in C
+ * (src/redub_zip.c) because iOS ships no zip tool and no zlib. */
+extern int redub_zip_begin(const char *zip_path);
+extern int redub_zip_add(const char *name, const void *data, size_t size);
+extern int redub_zip_add_tail(const char *path, const char *base_name, long cap);
+extern int redub_zip_finish(void);
+extern void redub_zip_abort(void);
+
+static NSString *MakeDiagnosticsZip(void) {
+    NSString *zip = [Documents() stringByAppendingPathComponent:@"ReDUB-diagnostics.zip"];
+    NSMutableString *text = [NSMutableString string];
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    [text appendString:@"ReDUB iOS diagnostics\n"];
+    [text appendFormat:@"version    : %@\n", info[@"CFBundleShortVersionString"] ?: @"unknown"];
+    [text appendFormat:@"build      : %@\n", info[@"CFBundleVersion"] ?: @"unknown"];
+    [text appendFormat:@"date       : %@\n", [NSDate date]];
+    [text appendFormat:@"device     : %@\n", UIDevice.currentDevice.model];
+    [text appendFormat:@"system     : %@ %@\n", UIDevice.currentDevice.systemName,
+     UIDevice.currentDevice.systemVersion];
+    [text appendFormat:@"documents  : %@\n", Documents()];
+    NSString *env = Env();
+    [text appendString:@"\n--- settings ---\n"];
+    NSString *settings = [NSString stringWithContentsOfFile:env encoding:NSUTF8StringEncoding error:nil];
+    if (!settings.length) [text appendString:@"(no settings file yet)\n"];
+    else for (NSString *line in [settings componentsSeparatedByString:@"\n"]) {
+        NSString *t = [line stringByTrimmingCharactersInSet:
+                       NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!t.length || [t hasPrefix:@"#"]) continue;
+        [text appendFormat:@"%@\n", t];
+    }
+
+    if (redub_zip_begin(zip.fileSystemRepresentation) != 0) return nil;
+    NSData *body = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (redub_zip_add("diagnostics.txt", body.bytes, body.length) != 0) {
+        redub_zip_abort();
+        return nil;
+    }
+    /* The launcher redirects stdout/stderr here; the game's own log is
+     * "<settings>_log.txt" beside the settings file (ios_host.c log_pump). */
+    NSString *launch = [Documents() stringByAppendingPathComponent:@"mcdub3remix-launch.log"];
+    redub_zip_add_tail(launch.fileSystemRepresentation, "latest.log", 400 * 1024);
+    NSString *game = [Env() stringByDeletingPathExtension];
+    game = [game stringByAppendingString:@"_log.txt"];
+    redub_zip_add_tail(game.fileSystemRepresentation, "game.log", 400 * 1024);
+    if (redub_zip_finish() != 0) return nil;
+    return zip;
+}
+
 - (void)share {
- NSMutableArray *items=[NSMutableArray array];for(NSString *file in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:Documents() error:nil])if([file hasSuffix:@".txt"]||[file hasSuffix:@".log"])[items addObject:[NSURL fileURLWithPath:[Documents() stringByAppendingPathComponent:file]]];if(!items.count)[items addObject:@"ReDUB iOS: no diagnostics files yet."];
+ /* One archive on every platform. Falls back to loose log files if the zip
+  * cannot be written, so the button is never dead. */
+ NSString *zip=MakeDiagnosticsZip();
+ NSMutableArray *items=[NSMutableArray array];
+ if(zip)[items addObject:[NSURL fileURLWithPath:zip]];
+ else for(NSString *file in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:Documents() error:nil])if([file hasSuffix:@".txt"]||[file hasSuffix:@".log"])[items addObject:[NSURL fileURLWithPath:[Documents() stringByAppendingPathComponent:file]]];
+ if(!items.count)[items addObject:@"ReDUB iOS: no diagnostics files yet."];
  UIActivityViewController *a=[[UIActivityViewController alloc]initWithActivityItems:items applicationActivities:nil];a.popoverPresentationController.sourceView=self.view;a.popoverPresentationController.sourceRect=CGRectMake(self.view.bounds.size.width/2,self.view.bounds.size.height/2,1,1);[self presentViewController:a animated:YES completion:nil];
 }
 @end

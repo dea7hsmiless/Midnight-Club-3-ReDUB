@@ -283,10 +283,38 @@ static Xa2Stats          g_sdla_stats;
 
 static void dump_init(void);
 
+/* Audio drivers to try, in order. SDL builds these (the AppImage carries alsa,
+ * dummy, pipewire and pulseaudio), but SDL_OpenAudioDevice used to be attempted
+ * exactly once: a system that moved its sound server between our releases --
+ * Ubuntu 26.04 moved to PipeWire with SOF for AMD APUs -- left the game silent
+ * for the whole session with no recovery.
+ *
+ * The list is per platform: wasapi is the Windows driver, and asking for
+ * pipewire there fails with "Audio target not available", which would leave a
+ * Windows build silent. Android and iOS each have one native driver, named by
+ * the empty entry ("SDL's own default"), which needs no hint at all. Each
+ * driver is tried until one opens; SDL_AUDIODRIVER still wins, and
+ * RECOMP_AUDIO_DRIVER narrows this to one. */
+#if defined(_WIN32)
+static const char *const s_sdla_drivers[] = { "wasapi", "directsound", "winmm" };
+#elif defined(__ANDROID__) || defined(__APPLE__)
+static const char *const s_sdla_drivers[] = { "" };
+#else
+static const char *const s_sdla_drivers[] = { "pipewire", "pulseaudio", "alsa" };
+#endif
+
+/* What to suggest when nothing opened: only the names this platform has. */
+#if defined(_WIN32)
+#define SDLA_DRIVER_HELP "wasapi, directsound or winmm"
+#else
+#define SDLA_DRIVER_HELP "pipewire, pulseaudio or alsa"
+#endif
+
 int xa2_init(void)
 {
     SDL_AudioSpec want, have;
     const char *e;
+    unsigned d;
 
     if (g_sdla_dev) return 1;
 
@@ -300,11 +328,6 @@ int xa2_init(void)
     e = getenv("RECOMP_AUDIO_VOLUME");
     if (e) xa2_set_master_volume((float)atoi(e) / 100.0f);
 
-    if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-        fprintf(stderr, "[AUDIO] SDL audio init failed: %s\n", SDL_GetError());
-        return 0;
-    }
-
     SDL_zero(want);
     want.freq     = SDLA_SAMPLE_RATE;
     want.format   = AUDIO_S16SYS;
@@ -312,10 +335,60 @@ int xa2_init(void)
     want.samples  = 1024;
     want.callback = NULL;       /* SDL_QueueAudio */
 
-    /* No allowed changes: SDL converts if the device wants another format. */
-    g_sdla_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    /* The driver has to be chosen BEFORE the audio subsystem initialises:
+     * SDL picks and caches a driver at init, so setting the hint afterwards
+     * and then opening a device silently keeps the driver it already chose.
+     * Every attempt therefore sets the hint and restarts the subsystem.
+     *
+     * An explicit driver -- the player's SDL_AUDIODRIVER, or our
+     * RECOMP_AUDIO_DRIVER -- gets exactly one attempt. Otherwise walk the list
+     * above, so a machine whose sound server moved still gets output. */
+    {
+        const char *forced = getenv("RECOMP_AUDIO_DRIVER");
+        const char *sdl = getenv("SDL_AUDIODRIVER");
+        unsigned count = (unsigned)(sizeof s_sdla_drivers / sizeof s_sdla_drivers[0]);
+
+        if (forced && forced[0]) {
+            count = 0;
+            SDL_SetHint(SDL_HINT_AUDIODRIVER, forced);
+        } else if (sdl && sdl[0]) {
+            /* SDL honours SDL_AUDIODRIVER itself; the hint is already set. */
+            count = 0;
+        }
+        if (count == 0) {
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
+                fprintf(stderr, "[AUDIO] SDL audio init failed: %s\n", SDL_GetError());
+            else
+                g_sdla_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+        } else {
+            for (d = 0; d < count && !g_sdla_dev; d++) {
+                /* An empty entry means "SDL's own default for this platform",
+                 * which needs no hint at all. */
+                if (s_sdla_drivers[d][0])
+                    SDL_SetHint(SDL_HINT_AUDIODRIVER, s_sdla_drivers[d]);
+                SDL_QuitSubSystem(SDL_INIT_AUDIO);
+                if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+                    fprintf(stderr, "[AUDIO] %s: SDL audio init failed: %s\n",
+                            s_sdla_drivers[d], SDL_GetError());
+                    continue;
+                }
+                g_sdla_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+                if (!g_sdla_dev)
+                    fprintf(stderr, "[AUDIO] %s: %s\n", s_sdla_drivers[d], SDL_GetError());
+                else if (d > 0)
+                    fprintf(stderr, "[AUDIO] fell back to the %s driver; set "
+                                    "RECOMP_AUDIO_DRIVER=%s to skip the search\n",
+                            s_sdla_drivers[d], s_sdla_drivers[d]);
+            }
+            if (!g_sdla_dev)
+                fprintf(stderr, "[AUDIO] no driver opened: tried every one for this platform\n");
+        }
+    }
     if (!g_sdla_dev) {
-        fprintf(stderr, "[AUDIO] SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
+        fprintf(stderr, "[AUDIO] host output unavailable this session; the game "
+                        "runs without sound. Set RECOMP_AUDIO_DRIVER to one of "
+                        SDLA_DRIVER_HELP " to choose explicitly.\n");
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return 0;
     }
@@ -337,6 +410,12 @@ void xa2_shutdown(void)
     SDL_CloseAudioDevice(g_sdla_dev);
     g_sdla_dev = 0;
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    /* Leave the driver hint as the player set it, so a later init searches the
+     * list again instead of sticking to whatever opened this time. */
+    {
+        const char *forced = getenv("RECOMP_AUDIO_DRIVER");
+        SDL_SetHint(SDL_HINT_AUDIODRIVER, forced ? forced : "");
+    }
     fprintf(stderr, "[AUDIO] shut down (%d blocks written, %llu underruns,"
                     " %llu dropped)\n", g_sdla_frames_written,
             (unsigned long long)g_sdla_stats.underruns,

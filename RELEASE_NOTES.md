@@ -1,5 +1,59 @@
 # Release notes
 
+## Unreleased
+
+**Linux audio comes from the host again, and every platform can now produce the
+same diagnostics zip.**
+
+### Linux: sound after an update
+
+The Linux AppImage was shipping its own copies of ALSA and PulseAudio. Because
+the AppImage puts its own `usr/lib` first on `LD_LIBRARY_PATH`, those copies
+always won: a library built in the Ubuntu 24.04 build container (alsa-lib
+1.2.11, libpulse 16.1) sat in front of whatever the machine actually runs. That
+is harmless until the host moves past it, and on Ubuntu 26.04 with a newer
+PipeWire/SOF stack on AMD hardware the result was a game that opened a device
+its old bundled library could no longer speak to — silence, with no error.
+
+The sound stack now comes from the host, exactly as the GL and Vulkan libraries
+already did: these are libraries that face a driver or a sound server, so they
+have to be the ones that were installed for it. The AppImage still bundles
+everything it actually needs to be portable (SDL, FFmpeg, dbus and the rest).
+
+Two supporting changes came out of the same report:
+
+- **Audio drivers are searched, not guessed.** `SDL_OpenAudioDevice` was tried
+  exactly once, so a machine where the default driver was unavailable stayed
+  silent for the whole session. Each platform's drivers are now tried in order
+  (`wasapi`/`directsound`/`winmm` on Windows, `pipewire`/`pulseaudio`/`alsa` on
+  Linux), and an explicit `SDL_AUDIODRIVER` or the new `RECOMP_AUDIO_DRIVER`
+  still wins. The log names which one opened, or every one that failed.
+- A release check now fails if the AppImage starts bundling the sound or GL
+  stacks again.
+
+### Diagnostics zip on every platform
+
+`ReDUB-diagnostics.zip` is now the same bundle everywhere, and small enough to
+attach to a message: version, system facts, the settings in force, the tail of
+the run log (and the previous one), and the game's own crash report when it
+wrote one.
+
+- **Windows**: Settings → Advanced → **Make diagnostics zip**, or
+  `ReDUB Launcher.exe --diagnostics`.
+- **Linux**: `ReDUB.AppImage --diagnostics`. It works on a machine with no
+  `zip` installed — the archive is written by the game's own code — which is
+  the default on Ubuntu and was the platform that needed it most.
+- **Android** and **iOS**: the Support page's **Share diagnostics** button
+  shares the same zip. Android saves it to Downloads and hands it to the Share
+  sheet; iOS shares it through the share sheet directly.
+
+### Also
+
+- A `[PACE]` line now records a frame-rate cadence mismatch in the log as it
+  happens, in either direction. "Sometimes runs at double speed" reports have
+  three possible causes and no way to tell them apart from outside; a player
+  log can now say which.
+
 ## v0.2.7 - 2026-11-28
 
 **Colour-shift paint has a reflection to draw, and the release pipeline now fails

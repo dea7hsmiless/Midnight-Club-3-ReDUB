@@ -171,6 +171,8 @@ Start with **Verify setup** or **Support → Check setup**. For performance, try
 
 Logs: `work-remix/logs`. Build backups: `work-remix/build-backups`. Inspect logs for personal paths/media titles before choosing to share them. Do not delete saves as a troubleshooting step.
 
+Reporting a problem: **Settings → Advanced → Make diagnostics zip**, or `ReDUB Launcher.exe --diagnostics`, writes `ReDUB-diagnostics.zip` beside the launcher. The same bundle exists on every platform: the version, system facts, the settings in force, the last run's log, and the game's own crash report if it wrote one. Logs are tailed rather than copied so the archive stays small enough to attach. On Linux run `ReDUB.AppImage --diagnostics`; on Android and iOS the Support page's **Share diagnostics** button shares the same zip.
+
 ## Building and project layout
 
 See [Windows build instructions](BUILDING-WINDOWS.md) or the [Linux build guide](BUILDING-LINUX.md). ReDUB builds on the [mcdub3-nx project](https://github.com/laureladastra/mcdub3-nx) and the [xboxrecomp toolkit](https://github.com/sp00nznet/xboxrecomp).

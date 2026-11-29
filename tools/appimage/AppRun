@@ -69,6 +69,9 @@ Video and frame rate (same values as the launcher and Port Options):
 
 Other:
   --diagnose            print versions, display and library state
+  --diagnostics         write ReDUB-diagnostics.zip (version, system, audio,
+                        run logs, settings) next to the AppImage, to attach
+                        to a bug report
   --version | --help
   --                    pass the remaining arguments to the game
 
@@ -107,6 +110,64 @@ while [ "$#" -gt 0 ]; do
             getconf GNU_LIBC_VERSION
             printf 'Display: %s / %s\n' "${DISPLAY:-unset}" "${WAYLAND_DISPLAY:-unset}"
             ldd "$APPDIR/usr/bin/mcdub3remix"
+            exit 0 ;;
+        --diagnostics|--report)
+            # The same bundle the Windows launcher writes, for the platforms that
+            # have no launcher: version, system facts, the run logs and the
+            # settings. Small by construction (logs are tailed, not copied), so
+            # it can be pasted into an issue or attached to a message. Written
+            # next to the AppImage, or to the portable folder.
+            out=${REDUB_DIAGNOSTICS:-$package_dir/ReDUB-diagnostics.zip}
+            tmp=$(mktemp -d)
+            # Diagnostics must never abort: a missing tool is a missing line, not
+            # a failure, so the whole block runs with errexit off.
+            set +e
+            {
+                printf 'ReDUB diagnostics\nbuild      : %s\nappdir     : %s\n' "$version" "$APPDIR"
+                printf 'date       : %s\n' "$(date -u +%FT%TZ)"
+                printf 'uname      : %s\n' "$(uname -a 2>/dev/null || echo unknown)"
+                printf 'libc       : %s\n' "$(getconf GNU_LIBC_VERSION 2>/dev/null || echo unknown)"
+                printf 'session    : DISPLAY=%s WAYLAND_DISPLAY=%s XDG_SESSION_TYPE=%s\n' \
+                        "${DISPLAY:-unset}" "${WAYLAND_DISPLAY:-unset}" "${XDG_SESSION_TYPE:-unset}"
+                printf 'desktop    : %s\n' "${XDG_CURRENT_DESKTOP:-unset}"
+                printf 'game dir   : %s\n' "${MC3_GAME_DIR:-unset}"
+                printf 'state dir  : %s\n' "$state_dir"
+                printf '\n--- audio ---\n'
+                # The one question every "no sound" report needs answered: which
+                # sound servers this machine actually runs, and what the build
+                # links against.
+                if command -v pipewire >/dev/null 2>&1; then
+                    printf 'pipewire  : %s\n' "$(pipewire --version 2>&1 | head -1)"
+                else
+                    printf 'pipewire  : not in PATH\n'
+                fi
+                if command -v pulseaudio >/dev/null 2>&1; then
+                    printf 'pulseaudio: %s\n' "$(pulseaudio --version 2>&1 | head -1)"
+                else
+                    printf 'pulseaudio: not in PATH\n'
+                fi
+                printf 'pactl     :\n%s\n' "$(pactl info 2>&1 | head -8 || true)"
+                printf 'aplay -l  :\n%s\n' "$(aplay -l 2>&1 | head -12 || true)"
+                printf 'ldd pulse/asound:\n%s\n' "$(ldd "$APPDIR/usr/bin/mcdub3remix" 2>/dev/null | grep -Ei 'pulse|asound' || true)"
+            } > "$tmp/diagnostics.txt" 2>&1
+            # The run log, tailed: a full one reached 600 MB on device.
+            [ -f "$state_dir/latest.log" ] && tail -c 400000 "$state_dir/latest.log" > "$tmp/latest.log" 2>/dev/null
+            [ -f "$state_dir/previous.log" ] && tail -c 100000 "$state_dir/previous.log" > "$tmp/previous.log" 2>/dev/null
+            # The settings path is only defaulted after the argument loop, so a
+            # --diagnostics run before --settings would otherwise find nothing.
+            settings_file=${MC3_SETTINGS_FILE:-$config_dir/mcdub3remix_env.txt}
+            [ -f "$settings_file" ] && cp "$settings_file" "$tmp/settings.txt" 2>/dev/null
+            if [ -x "$APPDIR/usr/bin/redub-zip" ]; then
+                "$APPDIR/usr/bin/redub-zip" "$out" "$tmp"/* || { printf 'could not write %s\n' "$out" >&2; rm -rf "$tmp"; exit 1; }
+            elif command -v zip >/dev/null 2>&1; then
+                ( cd "$tmp" && zip -q -9 "$out" ./* ) || { printf 'could not write %s\n' "$out" >&2; rm -rf "$tmp"; exit 1; }
+            else
+                printf 'no zip writer in this build; the files are in %s\n' "$tmp" >&2
+                exit 1
+            fi
+            rm -rf "$tmp"
+            printf 'Wrote %s\n' "$out"
+            printf 'Attach it to your report, or run --diagnose for the short version.\n'
             exit 0 ;;
         --game-dir)
             need_value "$@"

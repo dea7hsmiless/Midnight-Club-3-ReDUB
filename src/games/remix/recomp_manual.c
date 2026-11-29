@@ -1264,6 +1264,27 @@ void sub_0041B170(void)
                 unsigned by_step = step > 0.0f && step < 0.0221f
                                    ? (frame_rate_mode >= 120 && step < 0.0120f ? 2u : 1u)
                                    : 0u;          /* 1/30 or slower: interval two */
+                /* "Sometimes twice as fast" reports have three possible
+                 * causes and no way to tell them apart from the outside: this
+                 * step mismatch, D3D's target vblank over-counting, or vsync
+                 * being off so extra flips get through. A player can only send
+                 * a log, so record the mismatch itself -- in both directions --
+                 * without asking them to set anything. Bounded: the first few,
+                 * then a trickle, so a long session cannot flood the log. */
+                if (gameplay && by_step != per_vblank) {
+                    static long mismatches;
+                    static unsigned said;
+                    mismatches++;
+                    if (said < 6 || (mismatches % 2000) == 0) {
+                        said++;
+                        fprintf(stderr, "  [PACE] %d fps asked, step %.4f s "
+                                        "(%u frame(s)/vblank): retiring %u, step "
+                                        "wants %u%s (mismatch %ld)\n",
+                                frame_rate_mode, step, per_vblank, per_vblank, by_step,
+                                by_step > per_vblank ? " -- world ahead of flips" : "",
+                                mismatches);
+                    }
+                }
                 if (per_vblank > by_step) {
                     static int said;
                     if (!said && getenv("MC3_FLIP_PACE_TRACE")) {

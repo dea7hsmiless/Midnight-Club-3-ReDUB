@@ -38,7 +38,7 @@ it, strip it with your signer (the game may then have less memory headroom).
    background install; reopen and reinstall if interrupted. The screen is kept
    awake during install and during play.
 5. Saves live in `Documents/save`. File sharing is enabled, and Support >
-   Share diagnostics collects the log and env file.
+   Share diagnostics writes and shares `ReDUB-diagnostics.zip`: the version, device and system, the settings, and the tails of the launch and game logs. It is the same bundle the Windows launcher and the Linux AppImage produce, so one report reads the same wherever it came from.
 
 Game data is excluded from iCloud backup (it is reinstallable); saves are
 backed up normally.
