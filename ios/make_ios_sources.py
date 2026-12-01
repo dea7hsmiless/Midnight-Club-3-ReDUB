@@ -1,28 +1,55 @@
 #!/usr/bin/env python3
-"""Write the iOS source list from the Linux build's, with the platform swaps.
+"""Write the iOS source list from a POSIX build's, with the platform swaps.
 
-The Linux and iPhone builds share everything above the host layer: the same
-lifted code, the same kernel HLE, the same OpenGL/GLES renderer. What differs is
-the host files, and this script makes exactly those substitutions:
+The POSIX (Linux/AppImage) and iPhone builds share everything above the host
+layer: the same lifted code, the same kernel HLE, the same OpenGL/GLES
+renderer. What differs is the host files, and this script makes exactly those
+substitutions:
 
   linux_settings.c, linux_media.c  ->  ios_host.c        (settings, log, music)
+  windows_host.c, windows_media.c,
+  windows_settings.c               ->  (dropped: Win32 only)
   (none)                           ->  ios_launcher.m    (the native launcher)
   (none)                           ->  ios_scene.m       (UIScene plumbing)
   (none)                           ->  ios_xdvdfs.c      (reading the disc)
+  (none)                           ->  redub_zip.c       (the diagnostics bundle)
+  (none)                           ->  win32_compat.c    (POSIX Win32 primitives)
+
+The input list must come from a POSIX build (Linux, or the AppImage's build
+container), not from a Windows one. A Windows build compiles different platform
+files -- d3d8_null.c instead of the OpenGL d3d8_gl.c, and win32_host.c, which
+duplicates symbols the POSIX shim also defines -- so a Windows-derived list
+links badly or not at all on iOS. Get one with:
+
+  cmake -S . -B /tmp/list -G Ninja -DMC3_GAME=remix -DMC3_VULKAN=OFF \\
+        -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+  (then pass the source files from build/compile_commands.json)
 
 recomp_manual.c stays: the iOS-only blocks inside it (the Port Options pages,
 the launcher hooks) are behind TARGET_OS_IPHONE.
 
-Usage: python ios/make_ios_sources.py <linux-sources.txt> <ios-sources.txt>
+Usage: python ios/make_ios_sources.py <posix-sources.txt> <ios-sources.txt>
 """
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
-DROP = {"linux_settings.c", "linux_media.c"}
+# Host layers of the other platforms: Linux, Windows, Android. None of these
+# belong in an iOS link, whichever desktop build produced the input list.
+DROP = {
+    "linux_settings.c", "linux_media.c",
+    "windows_host.c", "windows_media.c", "windows_settings.c",
+    "android_host.c", "android_media.c",
+    "switch_nx.c",
+}
+# iOS needs the POSIX implementation of Win32's generic primitives
+# (EnterCriticalSection, Sleep, WakeAllConditionVariable...). A POSIX source
+# list already carries it; a Windows list cannot, because Windows uses the real
+# <windows.h>. Naming it here is harmless when present (the list is
+# de-duplicated) and essential when the input came from a Windows build.
 ADD = ["src/ios_host.c", "src/ios_launcher.m", "src/ios_scene.m", "src/ios_xdvdfs.c",
-       "src/redub_zip.c"]
+       "src/redub_zip.c", "xboxrecomp/src/platform/win32_compat.c"]
 
 
 def main(argv):
