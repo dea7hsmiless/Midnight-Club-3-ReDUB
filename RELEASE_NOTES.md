@@ -56,6 +56,21 @@ wrote one.
   shares the same zip. Android saves it to Downloads and hands it to the Share
   sheet; iOS shares it through the share sheet directly.
 
+### RecompLauncher: save backups
+
+Installing from [RecompLauncher](https://recomplauncher.com/game/midnight-club-3-redub) gives you Easy Setup, the video settings on the game's page, and — new here — **save backups**. The launcher copies your career after every session and keeps the newest ten on your PC; sign in and it follows you to another machine.
+
+That was not working before. Both manifests we ship — the one in the Windows zip and the one inside the AppImage — were refused whole by the launcher because of a `prepare.timeout` key the format does not have, so ReDUB reached players with no Easy Setup and no settings at all. The AppImage's manifest also never named a saves folder, so even a readable file would have backed up nothing on Linux.
+
+Both are now valid and name the folder each platform actually writes:
+
+- **Windows**: `game-remix/UDATA` — the career save, about 150 KB.
+- **Linux**: `redub-data/data/saves/UserData`, or `~/.local/share/redub/saves/UserData` for an older install.
+
+Not the folder above them. On Windows that one is inside the disc data, and on both platforms it holds the emulated Xbox hard disk as sparse `Partition*.img` files that report 4.9 GB; the launcher copies what it is given and skips anything over 64 MB.
+
+A release check now fails if either manifest is refused by the schema or stops naming its saves.
+
 ### Also
 
 - A `[PACE]` line records a frame-rate cadence mismatch in the log as it
