@@ -1,41 +1,50 @@
 # Release notes
 
-## Unreleased
+## v0.2.9 - 2026-11-30
 
-**Linux audio comes from the host again, and every platform can now produce the
-same diagnostics zip.**
+**Linux sound comes from the host again, and every platform can produce the same
+diagnostics zip.**
 
-### Linux: sound after an update
+### Linux: audio after an update
 
 The Linux AppImage was shipping its own copies of ALSA and PulseAudio. Because
 the AppImage puts its own `usr/lib` first on `LD_LIBRARY_PATH`, those copies
-always won: a library built in the Ubuntu 24.04 build container (alsa-lib
+always won: libraries built in the Ubuntu 24.04 build container (alsa-lib
 1.2.11, libpulse 16.1) sat in front of whatever the machine actually runs. That
-is harmless until the host moves past it, and on Ubuntu 26.04 with a newer
+is harmless until the host moves past them, and on Ubuntu 26.04 with a newer
 PipeWire/SOF stack on AMD hardware the result was a game that opened a device
 its old bundled library could no longer speak to — silence, with no error.
 
 The sound stack now comes from the host, exactly as the GL and Vulkan libraries
 already did: these are libraries that face a driver or a sound server, so they
 have to be the ones that were installed for it. The AppImage still bundles
-everything it actually needs to be portable (SDL, FFmpeg, dbus and the rest).
+everything it actually needs to be portable — SDL, FFmpeg, D-Bus and the rest.
+The GL libraries were already handled this way, which is why video was never
+affected by the same problem.
 
-Two supporting changes came out of the same report:
+**Not confirmed on the reporting machine.** The cause was identified from the
+package itself, and the fix removes it, but the reporter's Ubuntu 26.04 + AMD
+setup could not be reproduced here. `ReDUB.AppImage --diagnostics` (below)
+answers it in one command if it is still silent.
 
-- **Audio drivers are searched, not guessed.** `SDL_OpenAudioDevice` was tried
-  exactly once, so a machine where the default driver was unavailable stayed
-  silent for the whole session. Each platform's drivers are now tried in order
-  (`wasapi`/`directsound`/`winmm` on Windows, `pipewire`/`pulseaudio`/`alsa` on
-  Linux), and an explicit `SDL_AUDIODRIVER` or the new `RECOMP_AUDIO_DRIVER`
-  still wins. The log names which one opened, or every one that failed.
-- A release check now fails if the AppImage starts bundling the sound or GL
-  stacks again.
+### Audio drivers are searched, not guessed
+
+`SDL_OpenAudioDevice` was attempted exactly once, so a machine where the default
+driver was unavailable stayed silent for the whole session with no recovery.
+Each platform's drivers are now tried in order — `wasapi`, `directsound`,
+`winmm` on Windows; `pipewire`, `pulseaudio`, `alsa` on Linux — and the log
+names which one opened, or every one that failed.
+
+An explicit `SDL_AUDIODRIVER` still wins, and the new `RECOMP_AUDIO_DRIVER`
+narrows the search to one driver. The driver has to be chosen before the audio
+subsystem initialises, because SDL picks and caches its driver at init; asking
+for one afterwards used to be silently ignored.
 
 ### Diagnostics zip on every platform
 
 `ReDUB-diagnostics.zip` is now the same bundle everywhere, and small enough to
-attach to a message: version, system facts, the settings in force, the tail of
-the run log (and the previous one), and the game's own crash report when it
+attach to a message: the version, system facts, the settings in force, the tail
+of the run log (and the previous one), and the game's own crash report when it
 wrote one.
 
 - **Windows**: Settings → Advanced → **Make diagnostics zip**, or
@@ -49,10 +58,34 @@ wrote one.
 
 ### Also
 
-- A `[PACE]` line now records a frame-rate cadence mismatch in the log as it
+- A `[PACE]` line records a frame-rate cadence mismatch in the log as it
   happens, in either direction. "Sometimes runs at double speed" reports have
-  three possible causes and no way to tell them apart from outside; a player
-  log can now say which.
+  three possible causes and no way to tell them apart from the outside; a
+  player log can now say which.
+- A release check now fails if the AppImage starts bundling the sound or GL
+  stacks again, so this cannot silently come back.
+
+### Downloads in this release
+
+Windows (x86_64), Linux (AppImage and tarball), Android (arm64, both the music
+build and the permission-light `-compat` build) and iOS (unsigned IPA, no game
+data — bring your own disc). The relay server package is included for online
+play.
+
+The Android build is `0.2.9` with versionCode 209999, above the 208999 published
+with 0.2.7, so it installs as an update over the old one. It is signed with the
+same key as every release since 0.2.6.
+
+### Not verified here
+
+- **The Linux sound fix is not confirmed on the reporting machine.** The cause
+  was found in the package and removed, but the reporter's Ubuntu 26.04 + AMD
+  setup could not be reproduced. `--diagnostics` answers it in one command.
+- **iOS is built but not run.** The IPA links and packages; running it needs a
+  signing certificate and a device.
+- **The `[PACE]` line never fired in testing**, because a fresh run stays in the
+  boot movies and never reaches gameplay. Its logic is unit-tested; the in-game
+  path is not.
 
 ## v0.2.7 - 2026-11-28
 
