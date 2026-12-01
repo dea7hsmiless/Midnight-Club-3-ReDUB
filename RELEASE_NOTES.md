@@ -124,8 +124,9 @@ same key as every release since 0.2.6.
   instead of 60), and long runs here hold 59.7–59.9 vblanks a second with no
   `[PACE]` mismatch, but the fault is random and did not occur in those runs. A
   `[VBLANK]` line in the next log settles it.
-- **iOS is built but not run.** The IPA links and packages; running it needs a
-  signing certificate and a device.
+- **iOS was built here and run by the maintainer.** The IPA links and packages
+  (158 sources, 0 failed), and it was confirmed running on the maintainer's own
+  device; this machine cannot sign or run it.
 - **The `[PACE]` line never fired in testing**, because a fresh run stays in the
   boot movies and never reaches gameplay. Its logic is unit-tested; the in-game
   path is not.
