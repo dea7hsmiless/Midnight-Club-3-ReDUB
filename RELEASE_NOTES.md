@@ -104,8 +104,9 @@ session now says whether it counted twice — no trace to turn on.
 
 ### Downloads in this release
 
-Windows (x86_64), Linux (AppImage and tarball), Android (arm64, both the music
-build and the permission-light `-compat` build) and iOS (unsigned IPA, no game
+Windows (x86_64), Linux (AppImage and tarball), Android (universal: arm64,
+32-bit ARM and x86_64, so it runs on a phone, an old tablet or an emulator —
+both the music build and the permission-light `-compat` build) and iOS (unsigned IPA, no game
 data — bring your own disc). The relay server package is included for online
 play.
 
