@@ -1086,9 +1086,60 @@ volatile long g_mc3_d3d_vblanks;
 volatile uint32_t g_mc3_d3d_device;       /* ecx of the vblank handler: D3D's device */
 extern void sub_0041B250_gen(void);
 extern void xbox_Nv2aVblankTaken(void);
+extern uint32_t xbox_vblank_count(void);   /* kernel_bridge.c: vblanks really delivered */
 void sub_0041B250(void)
 {
-    g_mc3_d3d_vblanks++;
+    /* One counted vblank per real vblank, not per call.
+     *
+     * This handler runs whenever D3D's ISR sees the display bit up, and a
+     * pushbuffer trap serviced inside the same interrupt runs it again before
+     * the bit has gone: two calls, one vblank. Each call used to add one, so
+     * the count could run at twice the display rate for a while -- and the
+     * flip pacing retires a fixed number of frames per counted vblank (two in
+     * 120 fps mode), so the game played at exactly double speed until the trap
+     * pattern settled. That is the reported "screen flashes, then everything
+     * runs at breakneck pace", and it is why it is random: it needs a trap to
+     * land inside the vblank window.
+     *
+     * The timer thread advances xbox_vblank_count() on its own clock, one per
+     * 16.683 ms and never faster, so it is the vblank that really happened.
+     * Counting against it makes the extra calls free.
+     *
+     * If the timer thread is switched off (RECOMP_VBLANK=0) that clock never
+     * moves, so fall back to counting per call: no way to tell a repeat from a
+     * real vblank there, and the old behaviour is at least never slower. */
+    {
+        static int dedupe = -1;
+        static int have_last;
+        static uint32_t last_hw;
+
+        if (dedupe < 0) {
+            const char *v = getenv("RECOMP_VBLANK");
+            dedupe = !(v && v[0] == '0');
+        }
+        if (dedupe) {
+            uint32_t hw = xbox_vblank_count();
+            if (!have_last || hw != last_hw) {
+                have_last = 1;
+                last_hw = hw;
+                g_mc3_d3d_vblanks++;
+            } else {
+                /* A second call for a vblank already counted. Said once per
+                 * session so a player's log answers "did the double-speed
+                 * session count vblanks twice?" without asking them to turn
+                 * anything on. */
+                static int said;
+                if (!said) {
+                    said = 1;
+                    fprintf(stderr, "  [VBLANK] extra handler call in one "
+                                    "vblank ignored (would have doubled the "
+                                    "flip rate)\n");
+                }
+            }
+        } else {
+            g_mc3_d3d_vblanks++;
+        }
+    }
     g_mc3_d3d_device = g_ecx;
     /* The caller has consumed the pending interrupt. Acknowledge the plain
      * MMIO backing now, before D3D spins waiting for PMC bit 24 to drop. */
