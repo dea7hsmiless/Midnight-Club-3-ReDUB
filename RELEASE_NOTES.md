@@ -71,6 +71,28 @@ Not the folder above them. On Windows that one is inside the disc data, and on b
 
 A release check now fails if either manifest is refused by the schema or stops naming its saves.
 
+### 120 fps: the random double speed
+
+A 120 fps session could suddenly start playing at exactly double speed — FMVs,
+races and the garage menus all at once — usually after a brief flicker. It was
+random, and it only stopped when the game was restarted.
+
+D3D's vblank handler was counted once per **call** rather than once per vblank.
+The handler runs whenever D3D's interrupt routine sees the display bit up, and a
+pushbuffer trap serviced inside the same interrupt runs it again before that bit
+has cleared: two calls, one vblank, so the count ran at twice the display rate.
+Frame pacing retires a fixed number of frames per counted vblank, so twice the
+count meant twice the frames retired per second while the world advanced at
+normal speed — exactly double speed, for as long as the trap pattern lasted.
+
+The count is now taken against the vblank that really happened (the timer
+thread's own 59.94 Hz clock), so extra calls in one vblank cost nothing. With
+the timer thread switched off (`RECOMP_VBLANK=0`) the old per-call count is kept
+rather than making the game slower.
+
+The first suppressed duplicate prints one `[VBLANK]` line, so a log from a fast
+session now says whether it counted twice — no trace to turn on.
+
 ### Also
 
 - A `[PACE]` line records a frame-rate cadence mismatch in the log as it
@@ -96,6 +118,11 @@ same key as every release since 0.2.6.
 - **The Linux sound fix is not confirmed on the reporting machine.** The cause
   was found in the package and removed, but the reporter's Ubuntu 26.04 + AMD
   setup could not be reproduced. `--diagnostics` answers it in one command.
+- **The 120 fps double speed is fixed by mechanism, not by repro.** The doubled
+  count is proven in a test harness (two calls in one vblank counted 120
+  instead of 60), and long runs here hold 59.7–59.9 vblanks a second with no
+  `[PACE]` mismatch, but the fault is random and did not occur in those runs. A
+  `[VBLANK]` line in the next log settles it.
 - **iOS is built but not run.** The IPA links and packages; running it needs a
   signing certificate and a device.
 - **The `[PACE]` line never fired in testing**, because a fresh run stays in the
