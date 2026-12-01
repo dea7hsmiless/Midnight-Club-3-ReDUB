@@ -198,6 +198,20 @@ else
   warn "no tools/appimage/package.py; skipping the AppImage library check"
 fi
 
+# One key the schema rejects and RecompLauncher skips the whole file: no Easy
+# Setup, no settings, and no save backups. It shipped that way twice.
+if [ -f recomplauncher.json ]; then
+  if [ -z "${py:-}" ]; then
+    bad "no Python found to audit recomplauncher.json"
+  elif "$py" tools/check_recomplauncher.py; then
+    ok "every recomplauncher.json is valid and declares its saves"
+  else
+    bad "a recomplauncher.json would be refused by RecompLauncher (see above)"
+  fi
+else
+  warn "no recomplauncher.json; skipping the RecompLauncher check"
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
   note "release-check: PASS"
