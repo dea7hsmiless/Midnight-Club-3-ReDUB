@@ -1,5 +1,25 @@
 # Release notes
 
+## v0.2.10 - 2026-12-04
+
+**The minimap no longer draws an opponent arrow for a player who has no car in
+the race.**
+
+### Minimap: arrows with no racers
+
+A free-roam session stays open through a race, so the map's blip pass kept
+drawing one blip for every linked player. A race only builds remote cars when
+race ghosts are on, and on a 64 MB game window they are off ("race ghosts off:
+no cars heap"). What the player saw was an opponent arrow on the minimap with
+no car anywhere in the race: a racer that never moved and never finished.
+
+A race now draws a blip only for a peer whose car is really in it. With the
+ghosts off that is no blips at all; with them on it is only the peers inside
+the ghost cap. Free Roam keeps its dimmed far-player blips, which are how you
+find someone who is not next to you.
+
+`MC3_ROAM_MAP=0` still turns the peer blips off entirely, as before.
+
 ## v0.2.9 - 2026-11-30
 
 **Linux sound comes from the host again, and every platform can produce the same

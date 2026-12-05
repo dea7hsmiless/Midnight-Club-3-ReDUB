@@ -17,7 +17,7 @@ using System.IO.Compression;
 [assembly: AssemblyProduct("ReDUB")]
 [assembly: AssemblyCompany("ReDUB")]
 [assembly: AssemblyCopyright("Fan project; Midnight Club 3 is a trademark of its owners")]
-[assembly: AssemblyVersion("0.2.9")]
+[assembly: AssemblyVersion("0.2.10")]
 [assembly: AssemblyFileVersion("0.2.9")]
 namespace ReDUB {
 public class RedubButton : Control, IButtonControl {
