@@ -49,6 +49,9 @@
 #endif
 #include <unistd.h>
 #include "gl_api.h"
+#if defined(__ANDROID__)
+#include <EGL/egl.h>        /* is a real window surface bound after a resume? */
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -7963,6 +7966,34 @@ static void gl_flip(void)
                         " drawable=%dx%d glerr=0x%X\n",
                 mc, (void *)s_ctx, SDL_GL_GetCurrentContext(), dw, dh, glerr);
 #endif
+#if defined(__ANDROID__)
+        /* Belt and braces: SDL's Android pump restores the context on resume,
+         * but the surface can still be briefly stale or missing. Ask EGL
+         * whether the current draw surface is real and retry at the next flip
+         * if it is not: a stale surface accepts MakeCurrent and then silently
+         * drops every swap with EGL_BAD_SURFACE, which is how the black screen
+         * of issue #12 looked before the pump was fixed. */
+        {
+            EGLDisplay ed = eglGetCurrentDisplay();
+            EGLSurface es = eglGetCurrentSurface(EGL_DRAW);
+            EGLint qw = 0;
+            int live = es != EGL_NO_SURFACE && ed != EGL_NO_DISPLAY
+                       && eglQuerySurface(ed, es, EGL_WIDTH, &qw) && qw > 0;
+            static int retries;
+            if (!live) {
+                if (retries == 0 || retries % 30 == 0)
+                    fprintf(stderr, "[LIFECYCLE] no live EGL window surface yet"
+                                    " (retry %d)\n", retries + 1);
+                retries++;
+                __atomic_store_n(&s_resume_pending, 1, __ATOMIC_SEQ_CST);
+            } else if (retries) {
+                fprintf(stderr, "[LIFECYCLE] live EGL window surface bound after"
+                                " %d retr%s (%dx%d)\n", retries,
+                        retries == 1 ? "y" : "ies", (int)qw, dh);
+                retries = 0;
+            }
+        }
+#endif
         state_dirty();
     }
 #endif
@@ -8387,7 +8418,16 @@ swap:
          * from here is not allowed there. */
         SDL_Event e;
         xbox_text_input_frame();
+#if defined(__ANDROID__)
+        /* SDL's Android pump is what handles the activity life cycle: it backs
+         * the GL context up on pause, blocks until resume and restores it.
+         * Draining with SDL_PeepEvents (which does not pump) skipped all of
+         * that and left the EGL surface stale, so the game came back to a
+         * black screen (issue #12). Pump here every frame. */
+        int pump = 1;
+#else
         int pump = xbox_host_on_main();
+#endif
         while (pump ? SDL_PollEvent(&e)
                     : SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) > 0) {
             if (e.type == SDL_QUIT) {

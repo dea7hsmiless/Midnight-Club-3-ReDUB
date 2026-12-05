@@ -109,7 +109,7 @@ if(ANDROID)
     # SDL's Java activity loads the game as libmain.so and calls SDL_main.
     add_library(${PROJECT_NAME} SHARED ${MC3_SOURCES} ${MC3_GEN_SOURCES})
     set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME main)
-    target_link_libraries(${PROJECT_NAME} PRIVATE log android)
+    target_link_libraries(${PROJECT_NAME} PRIVATE log android EGL)
 else()
     add_executable(${PROJECT_NAME} ${MC3_SOURCES} ${MC3_GEN_SOURCES})
     set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${MC3_APP}")
