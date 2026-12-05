@@ -85,6 +85,21 @@ static void roam_blips(uint32_t map, uint32_t top)
     col = buf + 0x40u;
     for (k = 0; k < 4; k++)
         MEMF(col + 4u * k) = MEMF(g + 0x40u + 4u * k) * BLIP_DIM;
+    /* A race draws a blip only for a peer whose car is really in it.
+     *
+     * The session stays up through a race (roam_race_load), so this walker kept
+     * drawing one blip per linked peer while the race itself built no remote
+     * cars: "race ghosts off: no cars heap (64 MB)" on a 64 MB window, or a
+     * peer past the ghost cap (roam_pool.c ROAM_GHOSTS). What the player sees
+     * is an opponent arrow on the minimap with no car anywhere in the race --
+     * a phantom racer that never moves and never finishes. Free Roam keeps its
+     * dimmed far-player blips (that is how you find someone); only the race
+     * drops the ones with nothing behind them.
+     *
+     * Decided before the render state below is set, so the return cannot leave
+     * it changed for the rest of the frame. */
+    if (s_roam_race && !s_roam_ghosts)
+        return;
     saved = MEM32(BLIP_RSTATE_VA);
     args[0] = 0;
     roam_call(sub_0003A6A0, 0, buf, 1, args);
@@ -92,6 +107,8 @@ static void roam_blips(uint32_t map, uint32_t top)
         const roam_peer *p = &s_roam_seen[i];
         int far;
         if (p->status >= RC_ST__N)
+            continue;
+        if (s_roam_race && !roam_pool_shows(p->id))
             continue;
         far = p->status != RC_ST_ROAM ||
               (!(p->bits & ROAM_BIT_RACE) && !roam_pool_shows(p->id) && !roam_pool_beyond(p->dist));
