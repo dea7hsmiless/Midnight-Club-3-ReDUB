@@ -7930,14 +7930,17 @@ static void gl_flip(void)
         }
     }
 #endif
-#if defined(__APPLE__)
-    /* Back from the lock screen or another app. The EAGL drawable may have
-     * moved, so the render thread's context needs re-asserting and the screen
-     * target re-read before the next submission, or the game comes back to a
-     * frozen or black picture. */
+#if defined(__APPLE__) || defined(__ANDROID__)
+    /* Back from the lock screen or another app. The EAGL drawable or the
+     * Android surface may have moved, so the render thread's context needs
+     * re-asserting and the screen target re-read before the next submission,
+     * or the game comes back to a frozen or black picture. */
     if (__atomic_exchange_n(&s_resume_pending, 0, __ATOMIC_SEQ_CST)) {
+        int mc = -1, dw = 0, dh = 0, glerr;
         if (s_win && s_ctx)
-            SDL_GL_MakeCurrent(s_win, s_ctx);
+            mc = SDL_GL_MakeCurrent(s_win, s_ctx);
+        SDL_GL_GetDrawableSize(s_win, &dw, &dh);
+        glerr = glGetError();
 #if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
         {
             GLenum st;
@@ -7956,7 +7959,9 @@ static void gl_flip(void)
             fflush(stderr);
         }
 #else
-        fprintf(stderr, "[IOS LIFECYCLE] GL resumed: context re-asserted, state dirty\n");
+        fprintf(stderr, "[LIFECYCLE] GL resumed: MakeCurrent=%d ctx=%p cur=%p"
+                        " drawable=%dx%d glerr=0x%X\n",
+                mc, (void *)s_ctx, SDL_GL_GetCurrentContext(), dw, dh, glerr);
 #endif
         state_dirty();
     }
@@ -8396,6 +8401,18 @@ swap:
                 exit(0);
             }
             if(xbox_text_input_event(&e))continue;
+#if defined(__ANDROID__)
+            /* The activity's surface is destroyed while it is in the
+             * background and made again on return. Without re-asserting the
+             * context at the next flip the game comes back to a black screen:
+             * SDL recreates the EGL surface, but the context is left unbound
+             * (report, 0.2.9). */
+            if (e.type == SDL_APP_DIDENTERFOREGROUND
+                || (e.type == SDL_WINDOWEVENT
+                    && (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED
+                        || e.window.event == SDL_WINDOWEVENT_RESTORED)))
+                __atomic_store_n(&s_resume_pending, 1, __ATOMIC_SEQ_CST);
+#endif
             if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
                 pause_on_focus();               /* RECOMP_PAUSE_ON_FOCUS */
             if(e.type==SDL_KEYDOWN && e.key.repeat==0 && e.key.keysym.sym==SDLK_F11) {
