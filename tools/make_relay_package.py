@@ -259,6 +259,17 @@ def build() -> Path:
 
     for name in ("mc3relay.py", "mc3hub.py", "redub_addr.py", "deploy_relay.sh"):
         shutil.copy2(TOOLS / name, stage / name)
+    # RELAY_VERSION is what MC3V answers, and it used to be hand-bumped and
+    # drifted (0.2.10 packages still said 0.2.5, so a deployed relay could not
+    # be told apart from an old one). Stamp it from app.env here, in the copy.
+    relay_py = stage / "mc3relay.py"
+    src = relay_py.read_text(encoding="utf-8")
+    stamped, n = re.subn(r'^RELAY_VERSION = "[^"]*"',
+                         f'RELAY_VERSION = "{ver}"', src, count=1, flags=re.M)
+    if n != 1:
+        raise SystemExit("mc3relay.py has no RELAY_VERSION line to stamp")
+    relay_py.write_text(stamped, encoding="utf-8", newline="\n")
+    print(f"relay RELAY_VERSION stamped {ver}")
     (stage / "README.md").write_text(README, encoding="utf-8", newline="\n")
     (stage / "start.sh").write_text(START_SH, encoding="utf-8", newline="\n")
     (stage / "start.bat").write_text(START_BAT.replace("\n", "\r\n"), encoding="ascii")

@@ -71,7 +71,10 @@ MAX_DGRAMS_PER_S = 300
 MAX_MEMBERS_PER_ROOM = 8        # the game's own player-slot count; docs/0.2.6-PLAN.md
 CENSUS_MAX_ROOMS = 32           # what the client parses, and what fits one datagram
 ROSTER_MAX_PLAYERS = 40         # names for the launcher's list; one datagram
-RELAY_VERSION = "0.2.5"         # answered to MC3V; bump with the release
+RELAY_VERSION = "0.2.10"        # answered to MC3V; tools/make_relay_package.py
+                                # rewrites this from config/remix/app.env when it
+                                # builds the zip, and the --self-test below fails
+                                # if the running file still disagrees with it.
 MAX_MEMBERS = 2048              # 256 rooms x 8, with slack: memory is not a client's to spend
 
 # A client this quiet is not "gone" yet, but it must not be relayed to for ever.
